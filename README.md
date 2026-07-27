@@ -1,135 +1,184 @@
-# StockLedger CRM — resellable template
+# Nexus CRM
 
-A generic customer + inventory + orders CRM you clone per client, brand,
-and deploy. Built with Next.js (App Router) + Supabase, hosted on Vercel.
+A generic, multi-tenant business CRM: customers & leads, inventory & stock,
+orders/sales, staff tasks, and a live dashboard — built so any business
+(retail, catering, services, wholesale…) can start using it immediately and
+tweak it later without touching the core architecture.
 
-**Modules:** Dashboard, Customers, Stock (inventory + movement ledger),
-Orders, Suppliers, Settings (per-client customisation).
-
----
-
-## Design
-
-Theme is a "stockroom ledger" — warm paper background, a serif display
-face (Fraunces) for headings, IBM Plex Mono for SKUs/prices/quantities
-so numbers read like a real stock sheet, forest green for in-stock,
-rust for low-stock. Colours and copy live in Tailwind config + the
-`business_settings` table, not hardcoded, so restyling per client is a
-config change.
+**Backend:** Django 5 + Django REST Framework, JWT auth, PostgreSQL (Supabase).
+**Frontend:** React 19 + Vite + Tailwind CSS v4, Recharts, React Router.
 
 ---
 
-## One-time: build environment
+## How multi-tenancy works
 
-```bash
-npm install
+Every business that signs up gets a `Business` row. Every piece of data
+(customers, products, orders, tasks…) has a `business` foreign key, and a
+shared `BusinessScopedViewSet` base class (`backend/core/viewsets.py`)
+automatically:
+
+- filters every list/detail/update/delete to the logged-in user's own business
+- stamps new records with that business on creation
+
+So the same codebase and database safely serve any number of separate
+businesses — nobody can see or modify another business's data. Roles
+(`owner`, `admin`, `manager`, `staff`) control who can create/edit/delete
+within a business.
+
+This is what makes it "generic": there's no business-specific logic baked
+into the models. To tailor it for a specific industry later, you'd extend
+models (e.g. add a `weight` field to Product for a wholesale business, or a
+`table_number` field to Order for a restaurant) rather than rebuild anything.
+
+---
+
+## Project layout
+
+```
+crm-platform/
+├── backend/            # Django REST API
+│   ├── crm_project/    # settings, root urls
+│   ├── tenants/        # Business model (the tenant)
+│   ├── accounts/       # custom User, roles, JWT auth, team mgmt
+│   ├── core/            # shared BusinessScopedViewSet base class
+│   ├── customers/      # Customer, CustomerNote (CRM)
+│   ├── inventory/      # Category, Product, StockMovement
+│   ├── sales/          # Order, OrderItem
+│   ├── tasks/          # Task
+│   ├── dashboard/      # aggregated analytics endpoint
+│   └── requirements.txt
+└── frontend/           # React (Vite) SPA
+    └── src/
+        ├── api/         # axios client + endpoint wrappers
+        ├── context/     # auth context
+        ├── components/  # layout, UI primitives, StockPulse widget
+        ├── pages/       # Dashboard, Customers, Inventory, Orders, Tasks, Settings
+        └── utils/
 ```
 
-Copy `.env.example` to `.env.local` and fill in a **dev** Supabase
-project's keys while you build/test locally.
+---
+
+## 1. Local development
+
+### Backend
 
 ```bash
+cd backend
+python -m venv venv && source venv/bin/activate   # Windows: venv\Scripts\activate
+pip install -r requirements.txt
+cp .env.example .env       # edit if needed — defaults to SQLite, which is fine locally
+python manage.py migrate
+
+# Then either:
+python manage.py seed_demo        # quick demo business + sample data (login: demo / demo12345)
+# or, for a real client deployment:
+python manage.py create_business  # creates the one business + owner account, prompts interactively
+
+python manage.py runserver
+```
+
+API runs at `http://127.0.0.1:8000/api/`.
+
+There is deliberately no public "sign up" page — each deployment hosts one
+business, created once via `create_business` (see
+`CUSTOMIZATION_GUIDE.md` for the full per-client setup workflow). Additional
+staff are added afterwards from the app's Settings > Team page by an
+owner/admin.
+
+Admin panel (Django's built-in) is at `http://127.0.0.1:8000/admin/` — create
+a superuser with `python manage.py createsuperuser` if you want to use it.
+
+### Frontend
+
+```bash
+cd frontend
+npm install
+cp .env.example .env.local   # VITE_API_URL defaults to the local API above
 npm run dev
 ```
 
----
-
-## Per-client rollout (the repeatable process)
-
-This is the loop you'll run for every business you sell to.
-
-### 1. New GitHub repo from this template
-- Push this project to GitHub once, then in repo **Settings → Template
-  repository**, tick the box.
-- For each client: GitHub → "Use this template" → new repo
-  (e.g. `crm-marlowe-butchers`). This gives a clean history, no shared
-  git baggage between clients.
-
-### 2. New Supabase project
-- Create a new project in the Supabase dashboard for this client.
-- Run the schema against it:
-  ```bash
-  npx supabase login
-  npx supabase link --project-ref <client-project-ref>
-  npx supabase db push        # runs everything in supabase/migrations/
-  ```
-- Optional demo data: `npx supabase db execute -f supabase/seed.sql`
-  (edit the values first — it's meat-shop demo data by default).
-- Create the first staff login under **Authentication → Users** in the
-  Supabase dashboard, then insert a matching row in `profiles` with
-  `role = 'admin'`.
-
-### 3. New Vercel project
-- Import the client's GitHub repo in Vercel.
-- Add environment variables (Project → Settings → Environment
-  Variables), copied from the client's Supabase project (Settings →
-  API):
-  - `NEXT_PUBLIC_SUPABASE_URL`
-  - `NEXT_PUBLIC_SUPABASE_ANON_KEY`
-  - `SUPABASE_SERVICE_ROLE_KEY` (only if you later add admin-only
-    server routes — not required for the current pages)
-- Deploy. Vercel will auto-redeploy on every push to `main` from now on.
-
-### 4. Brand it for the client
-All in `/settings` inside the running app — no code changes needed:
-- Business name, currency
-- Terminology overrides ("Stock" → "Cuts", "Customer" → "Client", etc.)
-
-For deeper branding (logo, accent colour, fonts), edit:
-- `tailwind.config.ts` — colour tokens
-- `app/layout.tsx` — fonts
-- `business_settings.logo_url` — swap the sidebar wordmark for an
-  uploaded logo (Supabase Storage) once you wire that in
-
-### 5. Custom fields per client
-`customers.custom_fields` and `products.custom_fields` are JSONB —
-add whatever a specific business needs (e.g. "cut type", "warranty
-months") without a migration. Render them by editing the relevant
-page's form/table — this is the one part that's genuinely bespoke
-per client, by design.
+App runs at `http://127.0.0.1:5173`.
 
 ---
 
-## Keeping clients up to date with core improvements
-
-Each client repo diverges after "Use this template". To pull later
-core fixes into an existing client repo:
+## 2. Push to GitHub
 
 ```bash
-git remote add upstream https://github.com/you/crm-template.git
-git fetch upstream
-git cherry-pick <commit-sha>   # pick specific fixes, avoid clobbering their customisations
+cd crm-platform
+git add .
+git commit -m "Initial commit: Nexus CRM"
+git branch -M main
+git remote add origin https://github.com/YOUR_USERNAME/YOUR_REPO.git
+git push -u origin main
 ```
 
 ---
 
-## Schema overview
+## 3. Production database — Supabase (Postgres)
 
-| Table              | Purpose                                              |
-|---------------------|-------------------------------------------------------|
-| `business_settings` | Branding + terminology + feature flags (one row)      |
-| `profiles`           | Staff accounts (extends `auth.users`)                |
-| `customers`          | Contacts, tags, custom fields                        |
-| `suppliers`          | Who you buy stock from                               |
-| `products`           | Inventory items, prices, running stock count          |
-| `stock_movements`    | Append-only ledger; a trigger keeps `products.stock_qty` in sync |
-| `orders` / `order_items` | Sales, linked to customers and products         |
+1. Create a project at [supabase.com](https://supabase.com).
+2. Go to **Project Settings → Database → Connection string → URI**. Use the
+   **Session pooler** URI if your host only supports IPv4 egress (Render and
+   most PaaS do) — the direct connection is IPv6-only.
+3. You'll paste that URI as `DATABASE_URL` in the backend host's environment
+   variables (step 4). Supabase's Postgres is *just the database* here — the
+   Django app itself needs to live somewhere that runs a persistent Python
+   process (see below).
 
-RLS is on for every table: any authenticated staff member has full
-access, anonymous users have none. This is deliberately simple because
-each deployment is single-tenant (one Supabase project per client) —
-see the RLS migration for the note on evolving to true multi-tenant
-later if you ever want one shared instance instead.
+## 4. Deploying the backend (Django API)
+
+**Important:** Vercel does not run Django well — it's built for static
+sites and short-lived serverless functions, not a WSGI app with migrations
+and a persistent process. Use a proper Python host for the API:
+
+**Option A — Render (recommended, has a free tier, and `render.yaml` is
+already set up for you):**
+
+1. Push this repo to GitHub (step 2).
+2. In Render, **New → Blueprint**, point it at your repo — it will read
+   `backend/render.yaml` automatically.
+3. Set the environment variables it asks for: `DATABASE_URL` (from Supabase),
+   `CORS_ALLOWED_ORIGINS` and `CSRF_TRUSTED_ORIGINS` (your Vercel URL, added
+   after step 5, e.g. `https://your-app.vercel.app`).
+4. Deploy. Your API will be live at `https://nexus-crm-api.onrender.com`.
+
+**Option B — Railway:** import the repo, set the root directory to
+`backend`, add the same environment variables from `.env.example`, set the
+start command to `gunicorn crm_project.wsgi:application`, and add a
+pre-deploy/build command of `python manage.py migrate`.
+
+Either way, once it's live, create the client's account by running this on
+the host's shell/console (Render: the "Shell" tab on your service):
+`python manage.py create_business` — it'll prompt you for the business
+name, industry, and owner login details. (`python manage.py seed_demo` is
+also available if you just want a quick sandbox with fake sample data, e.g.
+for your own testing or a demo video — not for a real client's deployment.)
+
+## 5. Deploying the frontend — Vercel
+
+1. In Vercel, **Add New → Project**, import your GitHub repo.
+2. Set **Root Directory** to `frontend`.
+3. Add environment variable `VITE_API_URL` = your backend's API URL, e.g.
+   `https://nexus-crm-api.onrender.com/api`.
+4. Deploy. `vercel.json` is already set up with SPA rewrites so client-side
+   routing (React Router) works correctly on refresh/deep links.
+5. Go back to your Render/Railway env vars and set `CORS_ALLOWED_ORIGINS`
+   and `CSRF_TRUSTED_ORIGINS` to your new Vercel domain, then redeploy the
+   backend so it accepts requests from it.
 
 ---
 
-## Extending
+## Extending it for a specific business
 
-- **Multi-line orders / basket UI** — current order flow is one
-  product per order for simplicity; extend `orders/actions.ts` to
-  accept an array of line items when a client needs it.
-- **Logo upload** — wire Supabase Storage to `business_settings.logo_url`
-  and swap the text wordmark in `components/sidebar.tsx` for an `<img>`.
-- **Reports/export** — CSV export of `stock_movements` or `orders` is a
-  natural next module once you have a couple of paying clients asking
-  for it.
+A few examples of the kind of "tweak later" this is designed for:
+
+- **Catering:** add `event_date` / `guest_count` to `Order`, or a `Recipe`
+  model linking `Product` ingredients to a menu item.
+- **Services business:** add a `service_duration` field to `Product`, or a
+  `Booking` model instead of/alongside `Order`.
+- **Retail with barcodes:** add a `barcode` field to `Product` and hook up a
+  barcode-scanning input in the Inventory page.
+
+Because tenancy, auth, and permissions all live in the shared `core` and
+`accounts` apps, none of these changes require touching how businesses are
+isolated from each other.
